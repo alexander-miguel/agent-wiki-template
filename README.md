@@ -127,6 +127,34 @@ python3 infra/wiki_lint.py --strict-orphans # also fail on unlinked pages
 The agent reports findings and asks before acting on them. It does not
 silently rewrite your pages.
 
+## Reaching the terminal from your phone
+
+Some things are deliberately impossible over chat. Allowlist changes, pairing
+approvals, and anything that changes how the session launches must be done at
+a terminal on the host, because a chat message is exactly the route someone
+impersonating you would use. The agent refuses those over Telegram even when
+you approve them in the chat yourself.
+
+So keep a way in that is not the bot. [Termius](https://termius.com/) on iOS
+or Android stores the host, the user and your SSH key, and gives you a real
+terminal from the phone. From there you can run `/telegram:access`, attach to
+the running tmux session, restart a unit, or start an ordinary Claude Code
+session to make and debug code changes.
+
+```bash
+# Change who can reach the bot
+claude          # then, inside:  /telegram:access
+
+# Watch the live agent session (detach with Ctrl-b, d)
+tmux attach -t claude-agent-wiki
+
+# Normal coding session in any repo on the host
+cd ~/some-repo && claude
+```
+
+Set this up while everything is working. The first time you need it will be
+the time the bot cannot help you.
+
 ## Scheduled jobs
 
 Recurring work lives in `infra/claude-jobs/` as a spec plus a prompt. The

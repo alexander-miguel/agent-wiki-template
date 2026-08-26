@@ -139,6 +139,12 @@ Then set access policy so strangers cannot reach the bot:
 Allowlist the user's numeric id. Set the DM policy to `pairing` so a new
 person has to be approved rather than admitted.
 
+Tell the user, in the final report, that this skill can only be run from a
+terminal on the host and never from a Telegram message. If they are away from
+their desk, an SSH client on the phone such as Termius reaches the same
+terminal. Getting that set up now costs a few minutes; getting it set up
+later means doing it at the moment the bot has already failed.
+
 Also write the token where scheduled jobs can find it, at mode 600. The
 runner refuses to start if the permissions are looser:
 
