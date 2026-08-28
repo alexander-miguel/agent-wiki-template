@@ -20,7 +20,8 @@ opens it, `grep` searches it, and you can walk away with it.
   that fails the commit if the schema breaks.
 - **A phone interface.** Telegram, with a reply discipline that acknowledges
   in one line and follows up when the work is done, so long tasks do not feel
-  like a hang.
+  like a hang. Voice notes work too: they are transcribed on the host with
+  faster-whisper, so no audio leaves the box and nothing is metered.
 - **Restart-safe conversation continuity.** Every Claude Code session is
   fresh, but hooks inject a bounded brief from the last completed turns. The
   Markdown wiki remains the canonical long-term memory.
@@ -34,6 +35,8 @@ opens it, `grep` searches it, and you can walk away with it.
 - A Linux host with systemd user services. 1 GB of RAM is enough. A cheap VPS
   is the intended home.
 - Node 22+, `git`, `curl`, `jq`, `tmux`, `python3` with PyYAML.
+- For voice notes, `python3-venv` and about 600 MB of disk for the whisper
+  model. Optional: skip it and everything else still works.
 - The Claude CLI and a Claude subscription or API key.
 - A Telegram bot token, free from @BotFather.
 
@@ -123,6 +126,7 @@ python3 infra/wiki_lint.py --strict-orphans # also fail on unlinked pages
 | Keep an answer | "File that" — it becomes a page, linked and indexed |
 | Health check | "Lint the wiki" — reports, never auto-fixes |
 | Remember a preference | "Remember that I..." — written to a page, not to chat |
+| Talk instead of type | Send a voice note; it is transcribed on the host |
 
 The agent reports findings and asks before acting on them. It does not
 silently rewrite your pages.
@@ -225,7 +229,8 @@ wiki/ raw/ assets/     the vault
 infra/
   install.sh           idempotent installer
   wiki_lint.py         structural checks
-  bin/                 launcher, continuity, watchdog, refresh, sync, hooks
+  bin/                 launcher, continuity, watchdog, refresh, sync, hooks,
+                       voice-note transcription
   systemd/user/        one service and four timers
   claude-jobs/         scheduler for recurring Claude work
 .claude/settings.json  turn-state hooks

@@ -183,6 +183,19 @@ using `--continue`. `AGENT_WIKI_SESSION_SUMMARY=1` enables the default detached
 Sonnet handover summary; set it to `0` in `runtime.env` to keep mechanical
 journals only.
 
+The installer also builds `~/.venvs/whisper` and installs faster-whisper for
+voice-note transcription. This is optional by design: if it fails, it says so
+and carries on, and everything except voice notes still works. To add it later:
+
+```bash
+python3 -m venv ~/.venvs/whisper
+~/.venvs/whisper/bin/pip install faster-whisper
+```
+
+The model itself (about 500 MB for `small`) downloads to
+`~/.cache/whisper-models` the first time a voice note arrives, so the first one
+is slower than the rest.
+
 Now fill in `~/.config/agent-wiki/runtime.env`:
 
 ```bash
@@ -204,9 +217,9 @@ tmux ls                                                 # claude-agent-wiki exis
 systemctl --user list-timers --all                      # four timers scheduled
 ```
 
-Then message the bot from Telegram and confirm it answers. Restart the
-service once, send a follow-up, and confirm the new session can use the prior
-turn's brief. These are the real tests; process status alone proves neither
+Then message the bot from Telegram and confirm it answers. Send a short voice
+note and confirm it comes back transcribed. Restart the service once, send a
+follow-up, and confirm the new session can use the prior turn's brief. These are the real tests; process status alone proves neither
 Telegram delivery nor conversation continuity.
 
 ## Phase 6 — Git sync

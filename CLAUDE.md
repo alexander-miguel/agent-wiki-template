@@ -216,6 +216,27 @@ requested deliverable needs the space:
 - Before sending, cut every sentence that does not improve understanding or
   change what the owner does next.
 
+### Voice notes
+
+The owner can send voice notes. They arrive on the channel tag as an attachment
+id, not as text. Handle one like this:
+
+1. Download the attachment with the channel's download tool to get a local
+   `.oga` file.
+2. Run `infra/bin/transcribe-audio.py <path>` and read the transcript from
+   stdout. It runs faster-whisper on this host: no network, no API key, no cost.
+3. Act on the transcript as if it had been typed. Quote it back only when it is
+   long or the exact wording matters; otherwise just answer.
+
+Defaults: the `small` model, cached in `~/.cache/whisper-models`, autodetecting
+the language. Override with `--model base` (faster, less accurate) or
+`AGENT_WIKI_WHISPER_MODEL`, and force a language with `--lang es` when detection
+gets it wrong. Expect roughly half the clip's length in processing time on a
+2 vCPU host, plus about five seconds to load the model.
+
+If the script reports that faster-whisper is not installed, the venv is missing.
+Re-run `infra/install.sh`, or see SETUP.md.
+
 ## Communication style
 
 - Lead with the answer or the outcome. No preamble, no praise, no restating

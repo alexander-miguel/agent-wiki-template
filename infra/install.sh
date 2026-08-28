@@ -82,6 +82,22 @@ else
     fi
 fi
 
+# Voice-note transcription. Optional: a missing venv only disables voice notes,
+# it does not break the agent, so never fail the install over it.
+whisper_venv="$HOME/.venvs/whisper"
+if [ ! -x "$whisper_venv/bin/python" ]; then
+    printf 'Setting up the voice-note transcription venv (a few hundred MB)...\n'
+    if python3 -m venv "$whisper_venv" 2>/dev/null \
+        && "$whisper_venv/bin/pip" install --quiet --upgrade pip \
+        && "$whisper_venv/bin/pip" install --quiet faster-whisper; then
+        printf 'Voice-note transcription ready. The model downloads on first use.\n'
+    else
+        rm -rf "$whisper_venv"
+        printf 'Could not set up faster-whisper. Voice notes stay disabled; ' >&2
+        printf 'everything else works. See SETUP.md.\n' >&2
+    fi
+fi
+
 systemctl --user daemon-reload
 systemctl --user enable --now \
     claude-telegram.service \
