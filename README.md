@@ -20,10 +20,20 @@ opens it, `grep` searches it, and you can walk away with it.
   that fails the commit if the schema breaks.
 - **A phone interface.** Telegram, with a reply discipline that acknowledges
   in one line and follows up when the work is done, so long tasks do not feel
-  like a hang.
+  like a hang. Voice notes work too: they are transcribed on the host with
+  faster-whisper, so no audio leaves the box and nothing is metered.
+- **Retrieval before you ask.** A hook ranks the vault against your message
+  and pastes the matching pages into context before the agent starts writing,
+  so the first reply is the real reply instead of a promise to go and look.
+  The same ranking is available as a CLI, and a small harness scores it so
+  changes to it are measurable rather than a matter of taste.
+- **A conversation log that survives.** Every exchange is written to disk in
+  full and is searchable months later, which Telegram itself cannot do. An
+  hourly sweep catches whatever the hooks missed.
 - **Restart-safe conversation continuity.** Every Claude Code session is
-  fresh, but hooks inject a bounded brief from the last completed turns. The
-  Markdown wiki remains the canonical long-term memory.
+  fresh, but hooks inject a bounded brief from the last completed turns, and
+  record how long you actually waited for each first reply. The Markdown wiki
+  remains the canonical long-term memory.
 - **Unattended operation.** Health checks every minute, restart on repeated
   failure, context refresh when idle, commit and push every fifteen minutes.
 - **A job scheduler.** Recurring Claude work as a spec file plus a prompt
@@ -34,6 +44,8 @@ opens it, `grep` searches it, and you can walk away with it.
 - A Linux host with systemd user services. 1 GB of RAM is enough. A cheap VPS
   is the intended home.
 - Node 22+, `git`, `curl`, `jq`, `tmux`, `python3` with PyYAML.
+- For voice notes, `python3-venv` and about 600 MB of disk for the whisper
+  model. Optional: skip it and everything else still works.
 - The Claude CLI and a Claude subscription or API key.
 - A Telegram bot token, free from @BotFather.
 
@@ -114,15 +126,23 @@ python3 infra/wiki_lint.py                  # schema, dates, links, index
 python3 infra/wiki_lint.py --strict-orphans # also fail on unlinked pages
 ```
 
+One reader parses that frontmatter (`infra/bin/wiki_page.py`) and one reader
+parses Claude transcripts (`infra/bin/claude_transcript.py`). The linter, the
+ranker and the hooks all go through them, so the schema cannot be understood
+one way at retrieval time and another at lint time.
+
 ## Daily use
 
 | You want | You say |
 |---|---|
 | File something | Put it in `raw/`, then "ingest this" |
-| Ask your notes | "What have I written about X?" |
+| Ask your notes | "What have I written about X?" — matching pages are already in context |
+| Search by hand | `python3 infra/bin/wiki-search.py <terms>` |
+| Recall a conversation | "What did we decide about X?" — the full chat log is searchable |
 | Keep an answer | "File that" — it becomes a page, linked and indexed |
 | Health check | "Lint the wiki" — reports, never auto-fixes |
 | Remember a preference | "Remember that I..." — written to a page, not to chat |
+| Talk instead of type | Send a voice note; it is transcribed on the host |
 
 The agent reports findings and asks before acting on them. It does not
 silently rewrite your pages.
@@ -167,8 +187,9 @@ claude-jobs run weekly-digest --dry-run
 claude-jobs install weekly-digest
 ```
 
-Two examples ship: a nightly contradiction sweep that writes a report, and a
-weekly digest that messages you. Installing schedules nothing until you say
+Three examples ship: a nightly contradiction sweep that writes a report, a
+nightly sweep that proposes anything durable from yesterday's chat that never
+reached the wiki, and a weekly digest that messages you. Installing schedules nothing until you say
 so. See `infra/claude-jobs/README.md`.
 
 ## Making it yours
@@ -198,6 +219,11 @@ excludes them:
 - `~/.config/agent-wiki/runtime.env` — chat ids, host paths
 - `~/.config/claude-jobs/runtime.env` — per-job chat ids
 
+The conversation log is not in the repository either. It lives under
+`~/.local/state/agent-wiki/chatlog/` in plain JSONL, holds everything you have
+ever said to the agent, and is worth treating like the vault: back it up, and
+do not put it somewhere public.
+
 Set the Telegram DM policy to `pairing` so unknown people have to be approved
 rather than admitted. Job token files must be mode 600; the runner refuses to
 start otherwise. Read-only jobs use an explicit tool denylist rather than
@@ -225,8 +251,9 @@ wiki/ raw/ assets/     the vault
 infra/
   install.sh           idempotent installer
   wiki_lint.py         structural checks
-  bin/                 launcher, continuity, watchdog, refresh, sync, hooks
-  systemd/user/        one service and four timers
+  bin/                 launcher, continuity, watchdog, refresh, sync, hooks,
+                       retrieval, ranking, chat log, voice-note transcription
+  systemd/user/        one service and five timers
   claude-jobs/         scheduler for recurring Claude work
 .claude/settings.json  turn-state hooks
 .obsidian/             plugin and attachment config

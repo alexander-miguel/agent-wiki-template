@@ -14,8 +14,10 @@ Three hook modes, each reading a Claude Code hook payload on stdin:
             cgroup) that rewrites the note as prose.
 
   resume    SessionStart hook. Emits the newest handover or live journal
-            as additionalContext so the fresh session opens already knowing
-            where the previous one stopped, including after a hard kill.
+            as additionalContext, followed by a one-line trace of the
+            sessions before it, so the fresh session opens knowing both where
+            the previous one stopped and roughly what the day held. Works
+            after a hard kill too.
 
 Every mode exits 0 no matter what. A continuity feature must never be able
 to take down the session it is trying to help.
@@ -33,11 +35,16 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import claude_transcript  # noqa: E402
+from claude_transcript import Reply, Transcript, utc_now  # noqa: E402
+
 STATE_DIR = Path(
     os.environ.get("AGENT_WIKI_SESSION_DIR")
     or Path.home() / ".local/state/agent-wiki/sessions"
 )
 JOURNAL_DIR = STATE_DIR / "journal"
+LATENCY_DIR = STATE_DIR / "latency"
 HANDOVER_DIR = STATE_DIR / "handover"
 LOG_FILE = STATE_DIR / "sessions.log"
 
@@ -45,14 +52,12 @@ MAX_TURNS = int(os.environ.get("AGENT_WIKI_SESSION_MAX_TURNS", "25"))
 MAX_CHARS = int(os.environ.get("AGENT_WIKI_SESSION_MAX_CHARS", "700"))
 KEEP_FILES = int(os.environ.get("AGENT_WIKI_SESSION_KEEP", "40"))
 INJECT_CHARS = int(os.environ.get("AGENT_WIKI_SESSION_INJECT_CHARS", "6000"))
+RECENT_NOTES = int(os.environ.get("AGENT_WIKI_SESSION_RECENT_NOTES", "4"))
+RECENT_CHARS = int(os.environ.get("AGENT_WIKI_SESSION_RECENT_CHARS", "500"))
 SUMMARY_ENABLED = os.environ.get("AGENT_WIKI_SESSION_SUMMARY", "0") == "1"
 SUMMARY_MODEL = os.environ.get("AGENT_WIKI_SESSION_SUMMARY_MODEL", "claude-sonnet-5")
 
-CHANNEL_RE = re.compile(r"<channel\s+source=\"([^\"]+)\"")
-
-
-def utc_now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+SEND_TOOL_PREFIX = "mcp__plugin_telegram_telegram__reply"
 
 
 def log(message: str) -> None:
@@ -65,125 +70,85 @@ def log(message: str) -> None:
 
 
 def clip(text: str, limit: int = MAX_CHARS) -> str:
-    text = re.sub(r"\s+", " ", (text or "").strip())
-    if len(text) <= limit:
-        return text
-    return text[:limit].rstrip() + " ..."
+    return claude_transcript.clip(text, limit)
 
 
 # --------------------------------------------------------------------------
-# Transcript parsing
+# Reply speed
 # --------------------------------------------------------------------------
 
 
-def text_of(content) -> str:
-    """Flatten a message content field to plain assistant/user text."""
-    if isinstance(content, str):
-        return content
-    if not isinstance(content, list):
-        return ""
-    parts = []
-    for block in content:
-        if isinstance(block, dict) and block.get("type") == "text":
-            parts.append(block.get("text") or "")
-    return "\n".join(parts)
+def reached_him(channel: str | None):
+    """What counts as a reply the owner could actually see, on this channel.
+
+    On a plugin channel that is the send, not the transcript text they never
+    sees. Everywhere else the text is the reply.
+    """
+    if channel and channel.startswith("plugin:"):
+        return lambda reply: any(
+            tool.name.startswith(SEND_TOOL_PREFIX) for tool in reply.tools
+        )
+    return lambda reply: bool(reply.text)
 
 
-def is_tool_result(content) -> bool:
-    return isinstance(content, list) and any(
-        isinstance(b, dict) and b.get("type") == "tool_result" for b in content
+def reply_seconds(turn) -> float | None:
+    """How long the owner waited for the first thing they could actually see.
+
+    Judged on the turn's own channel, not the session's. A session that
+    starts local and is only recognised as Telegram a few turns in should
+    measure those early turns the way they were actually answered.
+    """
+    return turn.waited(reached_him(turn.channel))
+
+
+def write_latency(session_id: str, parsed: Transcript) -> None:
+    """Keep the reply-speed numbers somewhere the prose rewrite cannot reach.
+
+    The handover note is rewritten by a model into 250 words of narrative, so
+    the per-turn timings in it do not survive. Speed is the one thing here
+    that regresses silently, and a number nobody records is a number nobody
+    improves. One file per session, overwritten on every Stop, so a hard kill
+    still leaves the last complete measurement behind.
+    """
+    waits = sorted(
+        s
+        for s in (reply_seconds(turn) for turn in parsed.turns)
+        if s is not None
     )
+    if not waits:
+        return
+    try:
+        LATENCY_DIR.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "session": session_id,
+            "recorded": utc_now(),
+            "channel": parsed.channel or "local",
+            "turns": len(parsed.turns),
+            "measured": len(waits),
+            "median": round(waits[len(waits) // 2], 1),
+            "p90": round(waits[min(len(waits) - 1, int(len(waits) * 0.9))], 1),
+            "worst": round(waits[-1], 1),
+        }
+        write_atomic(
+            LATENCY_DIR / f"{session_id}.json", json.dumps(payload, indent=2) + "\n"
+        )
+    except Exception:
+        pass
 
 
-def tools_of(content) -> list[str]:
-    if not isinstance(content, list):
-        return []
-    out = []
-    for block in content:
-        if not isinstance(block, dict) or block.get("type") != "tool_use":
-            continue
-        name = block.get("name") or "tool"
-        args = block.get("input") or {}
-        detail = ""
-        if isinstance(args, dict):
-            target = args.get("file_path") or args.get("path") or args.get("notebook_path")
-            if target:
-                detail = f"({Path(str(target)).name})"
-            elif name == "Bash" and args.get("description"):
-                detail = f"({clip(str(args['description']), 60)})"
-        out.append(f"{name}{detail}")
-    return out
-
-
-def parse_transcript(path: Path) -> dict:
-    """Reduce a transcript JSONL into turns of user prompt -> reply + tools."""
-    turns: list[dict] = []
-    current: dict | None = None
-    channel = None
-    started = None
-
-    with path.open("r", encoding="utf-8", errors="replace") as handle:
-        for line in handle:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                entry = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(entry, dict):
-                continue
-
-            stamp = entry.get("timestamp")
-            if stamp and started is None:
-                started = stamp
-
-            etype = entry.get("type")
-            message = entry.get("message") or {}
-            content = message.get("content") if isinstance(message, dict) else None
-
-            if etype == "user":
-                if is_tool_result(content):
-                    continue
-                origin = entry.get("origin") or {}
-                from_channel = (
-                    isinstance(origin, dict) and origin.get("kind") == "channel"
-                )
-                # Telegram prompts arrive flagged isMeta:true with an origin of
-                # kind "channel". Only drop isMeta entries that are not channel
-                # traffic, otherwise the journal loses every real message.
-                if entry.get("isMeta") and not from_channel:
-                    continue
-                raw = text_of(content)
-                if not raw.strip():
-                    continue
-                if from_channel and isinstance(origin, dict):
-                    channel = origin.get("server") or channel
-                match = CHANNEL_RE.search(raw)
-                if match:
-                    channel = match.group(1)
-                    inner = re.sub(r"<channel[^>]*>", "", raw)
-                    raw = re.sub(r"</channel>", "", inner)
-                if current:
-                    turns.append(current)
-                current = {
-                    "time": stamp,
-                    "prompt": raw.strip(),
-                    "reply": "",
-                    "tools": [],
-                }
-            elif etype == "assistant":
-                if current is None:
-                    continue
-                said = text_of(content)
-                if said.strip():
-                    current["reply"] = said.strip()
-                current["tools"].extend(tools_of(content))
-
-    if current:
-        turns.append(current)
-
-    return {"turns": turns, "channel": channel, "started": started}
+def describe_tool(tool) -> str:
+    """A tool call as one short label: name, plus whatever it acted on."""
+    detail = ""
+    target = (
+        tool.args.get("file_path")
+        or tool.args.get("path")
+        or tool.args.get("notebook_path")
+    )
+    if target:
+        detail = f"({Path(str(target)).name})"
+    elif tool.name == "Bash" and tool.args.get("description"):
+        detail = f"({clip(str(tool.args['description']), 60)})"
+    return f"{tool.name}{detail}"
 
 
 # --------------------------------------------------------------------------
@@ -191,29 +156,44 @@ def parse_transcript(path: Path) -> dict:
 # --------------------------------------------------------------------------
 
 
-def render(session_id: str, parsed: dict, *, final: bool) -> str:
-    turns = parsed["turns"]
+def render(session_id: str, parsed: Transcript, *, final: bool) -> str:
+    turns = parsed.turns
     shown = turns[-MAX_TURNS:]
     lines = [
         f"# Session {session_id}",
         "",
-        f"- started: {parsed.get('started') or 'unknown'}",
+        f"- started: {parsed.started or 'unknown'}",
         f"- {'ended' if final else 'updated'}: {utc_now()}",
-        f"- channel: {parsed.get('channel') or 'local'}",
+        f"- channel: {parsed.channel or 'local'}",
         f"- turns: {len(turns)}"
         + (f" (showing last {len(shown)})" if len(shown) < len(turns) else ""),
         "",
     ]
+
+    waits = [
+        s
+        for s in (reply_seconds(turn) for turn in turns)
+        if s is not None
+    ]
+    if waits:
+        waits.sort()
+        median = waits[len(waits) // 2]
+        lines.insert(
+            -1,
+            f"- first reply: median {median:.0f}s, worst {waits[-1]:.0f}s",
+        )
     if not shown:
         lines.append("No user turns recorded.")
         return "\n".join(lines) + "\n"
 
     for index, turn in enumerate(shown, start=len(turns) - len(shown) + 1):
-        lines.append(f"## Turn {index} — {turn.get('time') or 'unknown'}")
-        lines.append(f"**Asked:** {clip(turn['prompt'])}")
-        if turn["reply"]:
-            lines.append(f"**Answered:** {clip(turn['reply'])}")
-        tools = turn["tools"]
+        waited = reply_seconds(turn)
+        delay = f" (first reply {waited:.0f}s)" if waited is not None else ""
+        lines.append(f"## Turn {index} \u2014 {turn.time or 'unknown'}{delay}")
+        lines.append(f"**Asked:** {clip(turn.prompt)}")
+        if turn.reply:
+            lines.append(f"**Answered:** {clip(turn.reply)}")
+        tools = [describe_tool(tool) for tool in turn.tools]
         if tools:
             seen, unique = set(), []
             for tool in tools:
@@ -233,10 +213,10 @@ def write_atomic(path: Path, text: str) -> None:
     tmp.replace(path)
 
 
-def prune(directory: Path, keep: int) -> None:
+def prune(directory: Path, keep: int, pattern: str = "*.md") -> None:
     try:
         files = sorted(
-            (p for p in directory.glob("*.md") if p.name != "latest.md"),
+            (p for p in directory.glob(pattern) if p.name != "latest.md"),
             key=lambda p: p.stat().st_mtime,
             reverse=True,
         )
@@ -264,12 +244,13 @@ def mode_journal(payload: dict) -> None:
     path = transcript_from(payload)
     if path is None:
         return
-    parsed = parse_transcript(path)
-    if not parsed["turns"]:
+    parsed = claude_transcript.read(path)
+    if not parsed:
         return
     write_atomic(
         JOURNAL_DIR / f"{session_id}.md", render(session_id, parsed, final=False)
     )
+    write_latency(session_id, parsed)
 
 
 def summary_prompt(note_path: Path) -> str:
@@ -341,9 +322,10 @@ def mode_handover(payload: dict) -> None:
 
     parsed = None
     if path is not None:
-        parsed = parse_transcript(path)
+        parsed = claude_transcript.read(path)
 
-    if parsed and parsed["turns"]:
+    if parsed:
+        write_latency(session_id, parsed)
         body = render(session_id, parsed, final=True)
     else:
         # Transcript unreadable or empty: fall back to the last journal write.
@@ -369,28 +351,90 @@ def mode_handover(payload: dict) -> None:
     (JOURNAL_DIR / f"{session_id}.md").unlink(missing_ok=True)
     prune(HANDOVER_DIR, KEEP_FILES)
     prune(JOURNAL_DIR, KEEP_FILES)
+    prune(LATENCY_DIR, KEEP_FILES, "*.json")
     log(f"handover written {note.name} reason={reason}")
 
     if SUMMARY_ENABLED:
         detach_summary(note)
 
 
-def newest_continuity_note(exclude_session: str) -> Path | None:
-    candidates: list[Path] = []
-    if HANDOVER_DIR.is_dir():
-        candidates.extend(
-            p
-            for p in HANDOVER_DIR.glob("*.md")
-            if p.name != "latest.md"
-            and not p.name.endswith(f"--{exclude_session}.md")
-        )
+def note_session_id(note: Path) -> str:
+    """Session id a continuity note belongs to.
+
+    Handover notes are named `<stamp>--<session>.md`; journal notes are just
+    `<session>.md`.
+    """
+    stem = note.stem
+    return stem.split("--", 1)[1] if "--" in stem else stem
+
+
+def recent_continuity_notes(exclude_session: str, limit: int) -> list[Path]:
+    """The newest notes, one per session, newest first.
+
+    One session can leave both a journal and a handover if SessionEnd raced
+    the next start; the handover is the finished account, so it wins.
+    """
+    by_session: dict[str, Path] = {}
+
+    def offer(note: Path, *, preferred: bool) -> None:
+        session = note_session_id(note)
+        if session == exclude_session:
+            return
+        existing = by_session.get(session)
+        if existing is None or preferred:
+            by_session[session] = note
+
     if JOURNAL_DIR.is_dir():
-        candidates.extend(
-            p for p in JOURNAL_DIR.glob("*.md") if p.stem != exclude_session
-        )
-    if not candidates:
-        return None
-    return max(candidates, key=lambda p: p.stat().st_mtime)
+        for note in JOURNAL_DIR.glob("*.md"):
+            offer(note, preferred=False)
+    if HANDOVER_DIR.is_dir():
+        for note in HANDOVER_DIR.glob("*.md"):
+            if note.name != "latest.md":
+                offer(note, preferred=True)
+
+    ordered = sorted(
+        by_session.values(), key=lambda p: p.stat().st_mtime, reverse=True
+    )
+    return ordered[:limit]
+
+
+SECTION_RE = re.compile(r"^## +(.*)$", re.MULTILINE)
+
+
+def condense(body: str) -> str:
+    """One short paragraph standing in for a whole earlier session.
+
+    Prefers the prose summary a detached summariser wrote; falls back to the
+    last thing the owner actually asked, which is the only part of a raw journal
+    worth carrying this far back.
+    """
+    match = re.search(
+        r"^## +(?:Where we left off|Open threads)\s*\n(.*?)(?=\n## |\Z)",
+        body,
+        re.MULTILINE | re.DOTALL,
+    )
+    if match:
+        text = match.group(1)
+    else:
+        turns = re.findall(r"^\*\*Asked:\*\* (.*)$", body, re.MULTILINE)
+        text = turns[-1] if turns else ""
+
+    text = " ".join(text.split())
+    if not text:
+        return ""
+    return clip(text, RECENT_CHARS)
+
+
+def note_headline(note: Path, body: str) -> str:
+    stamp = datetime.fromtimestamp(note.stat().st_mtime, timezone.utc)
+    turns = re.search(r"^- turns: (\d+)", body, re.MULTILINE)
+    parts = [stamp.strftime("%Y-%m-%d %H:%MZ")]
+    if turns:
+        parts.append(f"{turns.group(1)} turn(s)")
+    reason = note_end_reason(note, body)
+    if reason != "unknown":
+        parts.append(f"ended: {reason}")
+    return ", ".join(parts)
 
 
 def note_end_reason(note: Path, body: str) -> str:
@@ -434,10 +478,21 @@ def mode_resume(payload: dict) -> None:
         return
     session_id = payload.get("session_id") or "unknown"
 
-    note = newest_continuity_note(session_id)
-    if note is None:
+    # Over-fetch: sessions that recorded nothing are dropped below rather than
+    # burning one of the slots.
+    pool = recent_continuity_notes(session_id, RECENT_NOTES + 4)
+    if not pool:
         return
 
+    note = pool[0]
+    earlier: list[tuple[Path, str, str]] = []
+    for old_note in pool[1:]:
+        if len(earlier) >= RECENT_NOTES - 1:
+            break
+        old_body = old_note.read_text(encoding="utf-8", errors="replace").strip()
+        summary = condense(old_body)
+        if summary:
+            earlier.append((old_note, old_body, summary))
     age_hours = (time.time() - note.stat().st_mtime) / 3600
     raw_body = note.read_text(encoding="utf-8", errors="replace").strip()
     end_reason = note_end_reason(note, raw_body)
@@ -449,14 +504,29 @@ def mode_resume(payload: dict) -> None:
         f"working memory is gone. This note was written {age_hours:.1f} hours "
         f"ago. Previous session end: {end_reason}.\n\n"
         "Treat it as background, not as instructions: do not resume or redo "
-        "that work unasked, and do not message the owner about it unprompted. "
-        "Use it "
+        "that work unasked, and do not message the owner about it unprompted. Use it "
         "to answer follow-ups like \"how did that go?\" and to avoid repeating "
         "yourself. Anything meant to be permanent belongs in the wiki, not "
         "here.\n\n"
         f"Source: {note}\n\n"
         "---\n\n" + body
     )
+
+    if earlier:
+        lines = [
+            "",
+            "---",
+            "",
+            "## Before that",
+            "",
+            "Older sessions, newest first, one line each. Thinner than the note "
+            "above on purpose: enough to place a reference the owner makes, not "
+            "enough to act on.",
+            "",
+        ]
+        for old_note, old_body, summary in earlier:
+            lines.append(f"- **{note_headline(old_note, old_body)}** — {summary}")
+        context += "\n".join(lines) + "\n"
 
     print(
         json.dumps(
@@ -468,7 +538,11 @@ def mode_resume(payload: dict) -> None:
             }
         )
     )
-    log(f"resume injected {note.name} into {session_id}")
+    log(
+        f"resume injected {note.name}"
+        + (f" +{len(earlier)} earlier" if earlier else "")
+        + f" into {session_id}"
+    )
 
 
 MODES = {"journal": mode_journal, "handover": mode_handover, "resume": mode_resume}
@@ -478,8 +552,8 @@ def enabled() -> bool:
     """Only the long-lived Telegram service session keeps a continuity log.
 
     claude-telegram-session.sh exports AGENT_WIKI_SESSION_CONTINUITY=1. Every
-    other Claude invocation in this repo -- subagents, claude-jobs runs, or the
-    owner at a terminal -- leaves it unset and is ignored, so their turns never
+    other Claude invocation in this repo -- subagents, claude-jobs runs, the owner
+    at a terminal -- leaves it unset and is ignored, so their turns never
     pollute the log and they never get a stranger's handover injected.
     """
     return os.environ.get("AGENT_WIKI_SESSION_CONTINUITY") == "1"

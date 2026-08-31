@@ -10,11 +10,10 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-import yaml
-
+sys.path.insert(0, str(Path(__file__).resolve().parent / "bin"))
+import wiki_page  # noqa: E402
 
 ALLOWED_TYPES = {"source", "concept", "goal", "list", "overview"}
-FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---(?:\n|\Z)", re.DOTALL)
 WIKILINK_RE = re.compile(r"\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]")
 
 
@@ -49,28 +48,16 @@ def main() -> int:
         print(f"ERROR: wiki directory not found: {wiki}", file=sys.stderr)
         return 2
 
-    pages = {
-        path.stem: path
-        for path in sorted(wiki.glob("*.md"))
-        if path.name not in {"index.md", "log.md"}
-    }
+    loaded = wiki_page.load_all(wiki)
+    pages = {page.name: page.path for page in loaded}
     metadata: dict[str, dict[str, object]] = {}
     errors: list[str] = []
     warnings: list[str] = []
 
-    for slug, path in pages.items():
-        text = path.read_text(encoding="utf-8")
-        match = FRONTMATTER_RE.match(text)
-        if not match:
-            errors.append(f"{path.name}: missing or malformed YAML frontmatter")
-            continue
-        try:
-            value = yaml.safe_load(match.group(1))
-        except yaml.YAMLError as exc:
-            errors.append(f"{path.name}: invalid YAML: {exc}")
-            continue
-        if not isinstance(value, dict):
-            errors.append(f"{path.name}: frontmatter must be a mapping")
+    for page in loaded:
+        slug, path, value = page.name, page.path, page.front
+        if page.error:
+            errors.append(f"{path.name}: {page.error}")
             continue
         metadata[slug] = value
 

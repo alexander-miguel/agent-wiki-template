@@ -50,6 +50,7 @@ fi
 JOB_STATE_DIR="$JOBS_STATE_DIR/$JOB"
 OUTPUT_DIR="$JOB_STATE_DIR/outputs"
 LOG_FILE="$JOB_STATE_DIR/job.log"
+CLAUDE_STDERR_FILE="$JOB_STATE_DIR/last-stderr.txt"
 mkdir -p "$OUTPUT_DIR"
 
 log() {
@@ -253,7 +254,20 @@ run_claude() {
     fi
     # stdin closed: an unattended job has nothing to type, and leaving it
     # open costs a three-second wait on every call.
-    ( cd "$WORKING_DIR" && "$CLAUDE_BIN" "${args[@]}" "$prompt" </dev/null )
+    #
+    # stderr is kept rather than discarded. Without it a failed run says only
+    # "claude exited non-zero", which cannot tell a usage limit from a bad
+    # flag from an expired login, and the job is unattended so nobody saw it.
+    ( cd "$WORKING_DIR" && "$CLAUDE_BIN" "${args[@]}" "$prompt" </dev/null ) \
+        2>"$CLAUDE_STDERR_FILE"
+}
+
+# The last thing Claude complained about, flattened onto one line for the log.
+claude_stderr_tail() {
+    local text
+    [[ -s "$CLAUDE_STDERR_FILE" ]] || { echo "no stderr"; return; }
+    text="$(tr '\n' ' ' <"$CLAUDE_STDERR_FILE" | tr -s ' ')"
+    echo "${text: -400}"
 }
 
 # A read-only job can name paths it must not change. They are fingerprinted
@@ -278,7 +292,7 @@ if [[ -n "$GUARD_PATHS" ]]; then
     guard_before="$(fingerprint_guarded)"
 fi
 
-output="$(run_claude "$prompt_text")" || fail "claude exited non-zero"
+output="$(run_claude "$prompt_text")" || fail "claude exited non-zero: $(claude_stderr_tail)"
 
 if [[ -n "$GUARD_PATHS" ]]; then
     if [[ "$guard_before" != "$(fingerprint_guarded)" ]]; then
@@ -300,7 +314,7 @@ if [[ -n "$MAX_CHARS" && "${#output}" -gt "$MAX_CHARS" ]]; then
                 "$output")"
             TOOLS_SAVED="$TOOLS"
             TOOLS=""
-            compressed="$(run_claude "$compression_prompt")" || fail "compression pass exited non-zero"
+            compressed="$(run_claude "$compression_prompt")" || fail "compression pass exited non-zero: $(claude_stderr_tail)"
             TOOLS="$TOOLS_SAVED"
             [[ -n "${compressed//[[:space:]]/}" ]] || fail "compression pass returned empty output"
             output="$compressed"

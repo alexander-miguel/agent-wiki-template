@@ -176,12 +176,33 @@ the service dies on start with a confusing error. If you installed Node in a
 way that only your interactive shell knows about, run the installer from that
 same shell.
 
-The installer also deploys Claude Code session-continuity hooks. Each service
-start still uses a fresh context, but the newest bounded handover or completed-
-turn journal is injected at `SessionStart`. This survives hard kills without
-using `--continue`. `AGENT_WIKI_SESSION_SUMMARY=1` enables the default detached
-Sonnet handover summary; set it to `0` in `runtime.env` to keep mechanical
-journals only.
+The installer also deploys the Claude Code hooks. There are three jobs behind
+them:
+
+- **Continuity.** Each service start uses a fresh context, but the newest
+  bounded handover or completed-turn journal is injected at `SessionStart`.
+  This survives hard kills without using `--continue`.
+  `AGENT_WIKI_SESSION_SUMMARY=1` enables the default detached Sonnet handover
+  summary; set it to `0` in `runtime.env` to keep mechanical journals only.
+- **Retrieval.** `SessionStart` also injects the vault index and the recently
+  touched pages, and every prompt is ranked against the vault so the matching
+  pages arrive in context before the agent answers.
+- **The conversation log.** Every exchange is appended in full to
+  `~/.local/state/agent-wiki/chatlog/`, with an hourly timer sweeping up
+  whatever the hooks missed.
+
+The installer also builds `~/.venvs/whisper` and installs faster-whisper for
+voice-note transcription. This is optional by design: if it fails, it says so
+and carries on, and everything except voice notes still works. To add it later:
+
+```bash
+python3 -m venv ~/.venvs/whisper
+~/.venvs/whisper/bin/pip install faster-whisper
+```
+
+The model itself (about 500 MB for `small`) downloads to
+`~/.cache/whisper-models` the first time a voice note arrives, so the first one
+is slower than the rest.
 
 Now fill in `~/.config/agent-wiki/runtime.env`:
 
@@ -201,13 +222,16 @@ systemctl --user restart claude-telegram.service
 ```bash
 systemctl --user is-active claude-telegram.service     # active
 tmux ls                                                 # claude-agent-wiki exists
-systemctl --user list-timers --all                      # four timers scheduled
+systemctl --user list-timers --all                      # five timers scheduled
+python3 infra/bin/wiki-search.py example                # ranks the example pages
 ```
 
-Then message the bot from Telegram and confirm it answers. Restart the
-service once, send a follow-up, and confirm the new session can use the prior
-turn's brief. These are the real tests; process status alone proves neither
-Telegram delivery nor conversation continuity.
+Then message the bot from Telegram and confirm it answers. Send a short voice
+note and confirm it comes back transcribed. Restart the service once, send a
+follow-up, and confirm the new session can use the prior turn's brief. Then
+run `agent-wiki-chatlog.py recent -n 3` and confirm those messages are in the
+log. These are the real tests; process status alone proves neither Telegram
+delivery, nor conversation continuity, nor that anything was recorded.
 
 ## Phase 6 — Git sync
 
@@ -316,6 +340,8 @@ systemctl --user list-timers --all
 
 systemctl --user is-active claude-telegram.service   # active
 python3 ~/agent-wiki/infra/wiki_lint.py              # errors=0
+python3 ~/agent-wiki/infra/bin/wiki-eval.py          # retrieval still fires
+~/.local/lib/agent-wiki/agent-wiki-chatlog.py stats  # the log is growing
 ```
 
 Plus a bot that answers on Telegram within a second or two.

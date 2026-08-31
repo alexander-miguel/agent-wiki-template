@@ -10,6 +10,10 @@
           {
             "type": "command",
             "command": "\"$CLAUDE_PROJECT_DIR\"/infra/bin/agent-wiki-session.py resume"
+          },
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/infra/bin/agent-wiki-brief.py vault"
           }
         ]
       }
@@ -20,6 +24,10 @@
           {
             "type": "command",
             "command": "\"$CLAUDE_PROJECT_DIR\"/infra/bin/agent-wiki-turn-state.sh"
+          },
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/infra/bin/agent-wiki-brief.py turn"
           }
         ]
       }
@@ -34,6 +42,10 @@
           {
             "type": "command",
             "command": "\"$CLAUDE_PROJECT_DIR\"/infra/bin/agent-wiki-session.py journal"
+          },
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/infra/bin/agent-wiki-chatlog.py record"
           }
         ]
       }
@@ -48,6 +60,10 @@
           {
             "type": "command",
             "command": "\"$CLAUDE_PROJECT_DIR\"/infra/bin/agent-wiki-session.py journal"
+          },
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/infra/bin/agent-wiki-chatlog.py record"
           }
         ]
       }
@@ -62,6 +78,10 @@
           {
             "type": "command",
             "command": "\"$CLAUDE_PROJECT_DIR\"/infra/bin/agent-wiki-session.py handover"
+          },
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/infra/bin/agent-wiki-chatlog.py record"
           }
         ]
       }
