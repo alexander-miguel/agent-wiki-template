@@ -25,7 +25,9 @@ python3 -c 'import yaml' >/dev/null 2>&1 || {
 install -d -m 755 "$lib_dir" "$unit_dir" "$config_dir" \
     "$HOME/.local/state/agent-wiki" \
     "$HOME/.local/state/agent-wiki/sessions/journal" \
-    "$HOME/.local/state/agent-wiki/sessions/handover"
+    "$HOME/.local/state/agent-wiki/sessions/handover" \
+    "$HOME/.local/state/agent-wiki/sessions/latency" \
+    "$HOME/.local/state/agent-wiki/chatlog"
 for script in "$repo"/infra/bin/*.sh "$repo"/infra/bin/*.py; do
     [ -e "$script" ] || continue
     install -m 755 "$script" "$lib_dir/$(basename "$script")"
@@ -104,7 +106,8 @@ systemctl --user enable --now \
     claude-watchdog.timer \
     agent-wiki-git-sync.timer \
     claude-telegram-refresh.timer \
-    agent-wiki-lint.timer
+    agent-wiki-lint.timer \
+    agent-wiki-chatlog-backfill.timer
 
 cat <<'EOF'
 

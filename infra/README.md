@@ -39,6 +39,7 @@ sudo loginctl enable-linger "$USER"
 | `claude-telegram-refresh.timer` | 15 min | Restarts an old context, but only when idle |
 | `agent-wiki-git-sync.timer` | 15 min | Pulls, lints, commits and pushes |
 | `agent-wiki-lint.timer` | daily | Structural check of the vault |
+| `agent-wiki-chatlog-backfill.timer` | 1 h | Records conversation turns the hooks missed |
 
 ## The session
 
@@ -57,13 +58,78 @@ hooks in `.claude/settings.json`:
   `AGENT_WIKI_SESSION_SUMMARY=1` (the installer default), a detached low-effort
   Sonnet pass distils it into open threads and decisions.
 - `SessionStart` injects the newest prior handover or journal as additional
-  context. A hard kill therefore recovers through the last completed turn even
-  though no `SessionEnd` hook ran.
+  context, followed by a one-line trace of the sessions before it. A hard kill
+  therefore recovers through the last completed turn even though no
+  `SessionEnd` hook ran.
+
+Each turn in the journal records how long the owner waited for the first reply
+that actually reached them. On a chat channel that is the send, not transcript
+text they never see. The per-session median and worst land in
+`sessions/latency/`, outside the note, because the handover is rewritten into
+prose by the summariser and numbers do not survive that.
 
 Only this service exports `AGENT_WIKI_SESSION_CONTINUITY=1`. Terminal Claude
 sessions, subagents, and scheduled jobs do not write or inherit the brief. The
 brief is bounded short-term context, not durable memory: anything that must
 survive belongs in the wiki.
+
+## Retrieval
+
+`agent-wiki-brief.py` is the reason a first reply can be the real reply rather
+than a promise to go and look.
+
+- `vault` (SessionStart) injects the index, the pages touched in the last
+  week, and the `about-me` page. A session that knows the conventions but not
+  the contents answers from priors.
+- `turn` (UserPromptSubmit) injects the standing rules and the pages that rank
+  against the prompt, pasted in full. Retrieval in the hook removes both the
+  search round trip and the decision to search at all.
+
+Ranking lives in `wiki_rank.py` and is shared with the `wiki-search.py` CLI,
+so a hand search and an automatic one cannot disagree. Pages are read through
+`wiki_page.py`, the single reader of the vault's frontmatter, shared with the
+linter. Terms from the last few prompts are carried at reduced weight, so a
+bare follow-up still retrieves; they rank pages but never select one alone.
+Below the score floor the hook says so rather than staying silent, because
+silence is indistinguishable from a retrieval that never ran.
+
+`wiki-eval.py` scores the retrieval against cases with a known right answer
+and prints two numbers: how often the right page came first, and how often a
+wrong page came first and was pasted in anyway. The second is the one that
+matters, and the case list is yours to write.
+
+```bash
+python3 infra/bin/wiki-search.py <terms>
+python3 infra/bin/wiki-eval.py --verbose
+```
+
+## The conversation log
+
+`agent-wiki-chatlog.py` keeps every exchange in full, in monthly JSONL files
+under `~/.local/state/agent-wiki/chatlog/`. The `record` hook appends on
+`Stop` and `SessionEnd`; the hourly backfill timer sweeps every transcript for
+what the hooks missed, because a hook only runs if it was configured when the
+session started and a hard kill skips `Stop` entirely. Recording is
+cursor-based per session, so both paths are idempotent.
+
+Tool calls are reduced to names. Arguments, results and file contents are
+never stored: that is the noise, and it is still in the transcript if it is
+ever wanted. Harness-injected turns are not logged at all.
+
+A transcript counts as a conversation when it holds a user turn whose origin
+is `channel` or `human`. Scheduled jobs and subagents have neither, so they
+stay out without anyone having to list their session ids.
+
+```bash
+agent-wiki-chatlog.py search <terms>
+agent-wiki-chatlog.py recent -n 10
+agent-wiki-chatlog.py on YYYY-MM-DD
+agent-wiki-chatlog.py stats
+```
+
+Nothing from the log is injected automatically. History is worth its context
+cost only when a question actually reaches back, and a superseded answer
+pasted back in would undo the corrections the wiki has since made.
 
 ## The watchdog
 
@@ -162,5 +228,7 @@ tail ~/.local/state/agent-wiki/git-sync.log
 tail ~/.local/state/agent-wiki/context-refresh.log
 tail ~/.local/state/agent-wiki/sessions/sessions.log
 tail ~/.local/state/agent-wiki/turn-state.log
+tail ~/.local/state/agent-wiki/chatlog/chatlog.log
 python3 infra/wiki_lint.py
+python3 infra/bin/wiki-eval.py
 ```

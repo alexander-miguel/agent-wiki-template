@@ -1,0 +1,11 @@
+[Unit]
+Description=Keep the agent-wiki conversation log complete
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=1h
+Persistent=true
+Unit=agent-wiki-chatlog-backfill.service
+
+[Install]
+WantedBy=timers.target

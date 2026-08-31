@@ -1,0 +1,42 @@
+# Nightly sweep of yesterday's chat sessions for anything durable that never
+# reached the wiki.
+#
+# The session journal is short-term memory: it is pruned and it never survives
+# far. This job reads the handover notes while they still exist and proposes
+# what to file. Read-only by design. Claude gets the notes as text, never a
+# path into the session state directory, and never write access to the vault.
+# Nothing is filed automatically: the proposals arrive on Telegram and the
+# owner decides.
+#
+# SESSION_SWEEP_CHAT_ID is host-specific and comes from
+# ~/.config/claude-jobs/runtime.env. Unset, the job runs and keeps its output
+# but delivers nothing.
+
+DESCRIPTION="Nightly session-memory sweep"
+SCHEDULE="*-*-* 03:05:00"
+
+WORKING_DIR="${AGENT_WIKI_REPO:-$HOME/agent-wiki}"
+MODEL="opus"
+EFFORT="high"
+TOOLS="Read,Grep,Glob"
+DISALLOWED_TOOLS="Bash,Write,Edit,NotebookEdit,WebSearch,WebFetch,Agent,Task"
+ADD_DIR="${AGENT_WIKI_REPO:-$HOME/agent-wiki}"
+GUARD_PATHS="${AGENT_WIKI_REPO:-$HOME/agent-wiki}/wiki"
+
+SYSTEM_PROMPT="You are a careful archivist deciding what from a day of chat deserves to be remembered. You have read-only access and must never attempt to modify any file. You propose only items you can point to in the notes you were given, and you would rather propose nothing than pad the list."
+
+# The handler splices the recent handover notes into the prompt template.
+PRE_COMMAND="$HOME/.config/claude-jobs/handlers/session-sweep-input.sh"
+PROMPT="{input}"
+
+VALIDATOR="session-memory-sweep.sh"
+
+DELIVERY="${SESSION_SWEEP_CHAT_ID:+telegram}"
+DELIVERY="${DELIVERY:-none}"
+DELIVERY_TARGET="${SESSION_SWEEP_CHAT_ID:-}"
+DELIVERY_TOKEN_FILE="$HOME/.claude/channels/telegram/bot.token"
+MAX_CHARS="1400"
+OVERLONG_POLICY="compress"
+KEEP_OUTPUTS="30"
+
+ENABLED="1"

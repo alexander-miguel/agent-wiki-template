@@ -114,12 +114,15 @@ what matters.
 
 ### Query
 
-Read `wiki/index.md` first, grep frontmatter by `type`/`tags` for candidates,
-then read the relevant pages and answer with citations to specific pages.
-Match the format to the question: prose, a comparison table, a chart. If the
-answer is worth keeping, offer to file it back into `wiki/` as a new page
-(chart images go in `assets/`) so it compounds instead of disappearing into
-chat history.
+Rank the vault against the question with `infra/bin/wiki-search.py <terms>`,
+read the pages it returns, and answer with citations to specific pages. The
+index is injected at session start, so consult it in context rather than
+re-reading it. Match the format to the question: prose, a comparison table, a
+chart. If the answer is worth keeping, offer to file it back into `wiki/` as a
+new page (chart images go in `assets/`) so it compounds instead of
+disappearing into chat history.
+
+See **Search** below for what the ranking does and when to fall back to grep.
 
 ### Conversation memory
 
@@ -143,6 +146,15 @@ Chat is ephemeral unless written into the wiki. Persist selectively:
   will survive a restart unless it was actually written to the wiki.
 - When the start-of-session brief contains an unfinished commitment, either
   complete it or record it in `wiki/log.md`; the brief is short-term memory only.
+
+File it in the turn it appears, not at the end of the session: a context reset
+can land between the two, and everything unwritten is lost. Filing must not
+slow the chat down, so answer first and dispatch the write to a subagent, then
+confirm once it has actually landed.
+
+This is a judgement about what deserves a page. It is not the same as the
+record of what was said, which is kept in full and automatically; see
+**Conversation log** below.
 
 ### Lint
 
@@ -181,6 +193,64 @@ Sources), one line per page: link plus a one-sentence summary.
 ## Concepts
 - [[deep-work]] — sustained focus as a recurring value and struggle, first raised 2026-01-15
 ```
+
+## Search
+
+`infra/bin/wiki-search.py <terms>` ranks whole pages against a query instead
+of returning matching lines: title hits beat tag hits beat body hits, a page
+matching every term beats one matching a single term loudly, and ties break on
+`updated`. Words are compared after stemming, so `watches` finds a page about
+a watch and `rest` does not find a restaurant, and rare words are weighted
+above common ones, so a question about one page's distinctive word does not
+rank on the word half the vault shares.
+
+The scoring lives in `infra/bin/wiki_rank.py` and is shared with the per-turn
+retrieval hook, so the search run by hand and the search that happens
+automatically cannot drift apart.
+
+Use it first. `--type concept` filters by frontmatter type, `--full` prints the
+matching pages outright, and it exits 1 when nothing matches, which is a real
+answer: no page covers this yet.
+
+Fall back to grep only for a literal string already known to be in the vault.
+
+`infra/bin/wiki-eval.py` measures the retrieval against cases with a known
+right answer. Its case list ships nearly empty because it encodes a particular
+vault; add a case whenever retrieval misses something it should have found,
+and the failure becomes a regression test.
+
+## Conversation log
+
+`infra/bin/agent-wiki-chatlog.py` keeps the durable half of conversation
+memory: every exchange, prompt and reply in full, appended by a `record` hook
+on `Stop`/`SessionEnd` to `~/.local/state/agent-wiki/chatlog/YYYY-MM.jsonl`.
+Tool calls are reduced to names; arguments and results are not stored, and
+harness-injected turns are not logged at all, because they are not
+conversation and they crowd out real exchanges in a search.
+
+Read it back with `search <terms>`, `recent -n N`, `on YYYY-MM-DD` or `stats`.
+Note that `search` requires every term to appear in one exchange, so two words
+find what four words miss.
+
+Nothing is auto-injected, because history is only worth its context cost when
+a question actually reaches back, and a superseded answer pasted back in would
+undo the corrections the wiki has since made. Instead the turn hook watches
+for a question reaching back ("you said", "we decided", "remind me", "last
+time") and injects one line naming the command to run.
+
+A chat channel typically has no history API, and the session journal is
+clipped and pruned, so this is the only way to see what was actually said more
+than a session ago. Use it rather than reconstructing a past conversation from
+memory.
+
+`agent-wiki-chatlog-backfill.timer` sweeps every transcript hourly and records
+what the hooks missed. It exists because a hook only runs if it was configured
+when the session started, so editing the hook config leaves the running
+session unlogged, and a hard kill skips `Stop` entirely. Recording is
+cursor-based per session, so the sweep is idempotent and `backfill` is safe to
+run by hand at any time. A transcript counts as a conversation when it holds a
+user turn whose origin is `channel` or `human`; scheduled jobs and subagents
+have neither and stay out.
 
 ## Analysis scripts
 
@@ -259,10 +329,26 @@ as long as the work requires.
   unit `claude-telegram.service`.
 - Every service start creates a fresh context. There is no `--continue`.
   Claude Code hooks inject a bounded brief from the newest prior handover or
-  completed-turn journal, so short-term continuity survives clean restarts and
-  hard kills without reviving a potentially broken session. Once a context is
-  six hours old, a timer refreshes it after at least 15 idle minutes; a 24-hour
-  maximum bounds indefinite deferral.
+  completed-turn journal, plus a one-line trace of the sessions before it, so
+  short-term continuity survives clean restarts and hard kills without
+  reviving a potentially broken session. Each turn in the note carries how
+  long the owner waited for the first reply that actually reached them, plus
+  the session median and worst. Once a context is six hours old, a timer
+  refreshes it after at least 15 idle minutes; a 24-hour maximum bounds
+  indefinite deferral.
+- `infra/bin/agent-wiki-brief.py` puts the vault in the session's head before
+  the first question: `vault` injects the index, the pages touched in the last
+  week, and `about-me` at session start; `turn` injects the standing rules on
+  every prompt, plus the wiki pages that rank against the prompt itself,
+  pasted in full. That retrieval is what makes the first reply the real reply:
+  the pages are already in context, so answering costs no search round trip
+  and does not depend on remembering to search. Terms from the last few
+  prompts are carried at reduced weight so a bare follow-up still retrieves,
+  but they only ever rank pages, never select one on their own. Below the
+  score floor the hook says it found nothing rather than staying silent, so an
+  empty result reads as evidence instead of as a retrieval that never ran.
+- `infra/bin/agent-wiki-chatlog.py` records every exchange in full, with an
+  hourly backfill timer behind it. See **Conversation log** above.
 - A one-minute watchdog checks the service, tmux, the descendant plugin process,
   and Telegram delivery state without sending Claude prompts.
 - `agent-wiki-git-sync.timer` synchronises this repo every 15 minutes. Claude

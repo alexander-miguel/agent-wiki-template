@@ -1,0 +1,8 @@
+[Unit]
+Description=Sweep agent-wiki transcripts for conversation turns the hooks missed
+
+[Service]
+Type=oneshot
+EnvironmentFile=-%h/.config/agent-wiki/runtime.env
+Environment=AGENT_WIKI_CHATLOG=1
+ExecStart=%h/.local/lib/agent-wiki/agent-wiki-chatlog.py backfill
